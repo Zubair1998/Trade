@@ -198,7 +198,7 @@
 
   <section id="prices">
     <h2>Prices &amp; bias</h2>
-    <div class="sub">Updates every 8 seconds from Binance public market data.</div>
+    <div class="sub">Updates every 15 seconds from CryptoCompare market data.</div>
     <div class="cards" id="cards"></div>
   </section>
 
@@ -317,10 +317,10 @@ export default {
 
 <script>
 const PAIRS = [
-  { label: 'XAU/USDT', symbol: 'PAXGUSDT', note: 'Proxy: PAX Gold (gold-backed token)', keywords: ['xau','gold','paxg'] },
-  { label: 'EUR/USDT', symbol: 'EURUSDT', note: 'Binance spot', keywords: ['eur','euro','eurusdt'] },
-  { label: 'GBP/USDT', symbol: 'GBPUSDT', note: 'Binance spot (pound sterling)', keywords: ['gbp','pound','sterling','cable'] },
-  { label: 'USDT/EUR', symbol: 'EURUSDT', invert: true, note: 'Derived as 1 / EUR/USDT', keywords: ['usdteur','eur'] }
+  { label: 'XAU/USDT', fsym: 'XAU', tsym: 'USD', note: 'Gold spot (XAU) vs USD — USDT treated as ≈ USD (1:1 peg)', keywords: ['xau','gold','paxg'] },
+  { label: 'EUR/USDT', fsym: 'EUR', tsym: 'USD', note: 'EUR vs USD — USDT treated as ≈ USD (1:1 peg)', keywords: ['eur','euro','eurusdt'] },
+  { label: 'GBP/USDT', fsym: 'GBP', tsym: 'USD', note: 'GBP vs USD — USDT treated as ≈ USD (1:1 peg)', keywords: ['gbp','pound','sterling','cable'] },
+  { label: 'USDT/EUR', fsym: 'EUR', tsym: 'USD', invert: true, note: 'Derived as 1 / EUR/USD', keywords: ['usdteur','eur'] }
 ];
 
 const state = {};
@@ -395,17 +395,22 @@ function computeBias(closes){
   return { rsi, macd, sma20, sma50, score, pct, label, vol: computeVolatility(closes) };
 }
 
-/* ---------- data fetch ---------- */
-async function fetchTicker(symbol){
-  const res = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}`);
-  if(!res.ok) throw new Error('ticker fetch failed');
-  return res.json();
+/* ---------- data fetch (CryptoCompare — CORS-friendly, no key needed) ---------- */
+async function fetchAllPrices(){
+  const fsyms = [...new Set(PAIRS.map(p => p.fsym))].join(',');
+  const tsyms = [...new Set(PAIRS.map(p => p.tsym))].join(',');
+  const res = await fetch(`https://min-api.cryptocompare.com/data/pricemultifull?fsyms=${fsyms}&tsyms=${tsyms}`);
+  if(!res.ok) throw new Error('price fetch failed');
+  const data = await res.json();
+  if(!data.RAW) throw new Error('price data missing');
+  return data.RAW;
 }
-async function fetchKlines(symbol){
-  const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=1m&limit=100`);
+async function fetchKlines(fsym, tsym){
+  const res = await fetch(`https://min-api.cryptocompare.com/data/v2/histominute?fsym=${fsym}&tsym=${tsym}&limit=100`);
   if(!res.ok) throw new Error('klines fetch failed');
   const data = await res.json();
-  return data.map(k => parseFloat(k[4]));
+  if(!data.Data || !data.Data.Data) throw new Error('klines data missing');
+  return data.Data.Data.map(d => d.close).filter(c => c > 0);
 }
 
 /* ---------- render: prices & bias ---------- */
@@ -418,6 +423,11 @@ function renderCards(){
     card.className = 'card';
     if(!d){
       card.innerHTML = `<div class="pair">${p.label}</div><div class="price">…</div><div class="meta">Loading live data — ${p.note}</div>`;
+      wrap.appendChild(card);
+      return;
+    }
+    if(d.error){
+      card.innerHTML = `<div class="pair">${p.label}</div><div class="price">—</div><div class="meta">Data temporarily unavailable. Retrying every 15s…<br>${p.note}</div>`;
       wrap.appendChild(card);
       return;
     }
@@ -453,6 +463,7 @@ function renderTape(){
   const items = PAIRS.map(p => {
     const d = state[p.label];
     if(!d) return `<span>${p.label} <small>loading…</small></span>`;
+    if(d.error) return `<span>${p.label} <small>unavailable</small></span>`;
     const sign = d.changePct >= 0 ? '+' : '';
     return `<span>${p.label} ${d.price.toFixed(d.price<10?5:2)} <small>${sign}${d.changePct.toFixed(2)}%</small></span>`;
   });
@@ -463,7 +474,7 @@ function renderTape(){
 const SESSION_NOTES = [
   { icon: '🕗', text: 'London session open (~07:00–08:00 UTC) often brings a volatility pickup in EUR and GBP pairs.' },
   { icon: '🕛', text: 'London/New York overlap (~12:00–16:00 UTC) is historically the highest-volume, highest-volatility window for FX and gold.' },
-  { icon: '📅', text: 'Scheduled high-impact releases (NFP, CPI, central bank rate decisions) can cause sharp, fast moves — check an economic calendar (e.g. ForexFactory) for today\\'s schedule before trading around these times.' },
+  { icon: '📅', text: "Scheduled high-impact releases (NFP, CPI, central bank rate decisions) can cause sharp, fast moves — check an economic calendar (e.g. ForexFactory) for today's schedule before trading around these times." },
   { icon: '🌍', text: 'Sudden geopolitical headlines (conflict, sanctions, major political statements) can move gold and safe-haven flows within minutes — the "Ask the desk" section below can help you check current headlines.' }
 ];
 
@@ -472,7 +483,7 @@ function renderRiskPanel(){
   let html = '';
   PAIRS.forEach(p => {
     const d = state[p.label];
-    if(!d) return;
+    if(!d || d.error) return;
     const vol = (d.bias && d.bias.vol) || { level:'normal', ratio:1 };
     let icon = '✅', text = `${p.label}: volatility looks normal relative to its recent range.`;
     if(vol.level === 'elevated'){ icon = '⚠️'; text = `${p.label}: short-term volatility is running above its recent average (~${vol.ratio.toFixed(1)}x) — moves may be choppier than usual.`; }
@@ -487,20 +498,38 @@ function renderRiskPanel(){
 
 /* ---------- main refresh loop ---------- */
 async function refreshAll(){
+  let raw = null;
+  try{
+    raw = await fetchAllPrices();
+  }catch(err){
+    console.error('price fetch error', err);
+  }
+
   for(const p of PAIRS){
     try{
-      const [ticker, closes] = await Promise.all([fetchTicker(p.symbol), fetchKlines(p.symbol)]);
-      let price = parseFloat(ticker.lastPrice);
-      let changePct = parseFloat(ticker.priceChangePercent);
-      let workingCloses = closes;
+      const closesRaw = await fetchKlines(p.fsym, p.tsym);
+      if(closesRaw.length < 50) throw new Error('not enough kline data');
+
+      let price, changePct;
+      const live = raw && raw[p.fsym] && raw[p.fsym][p.tsym];
+      if(live){
+        price = live.PRICE;
+        changePct = live.CHANGEPCT24HOUR || 0;
+      } else {
+        price = closesRaw[closesRaw.length - 1];
+        changePct = 0;
+      }
+
+      let workingCloses = closesRaw;
       if(p.invert){
         price = 1 / price;
         changePct = -changePct;
-        workingCloses = closes.map(c => 1/c);
+        workingCloses = closesRaw.map(c => 1 / c);
       }
-      state[p.label] = { price, changePct, bias: computeBias(workingCloses) };
+      state[p.label] = { price, changePct, bias: computeBias(workingCloses), error: false };
     }catch(err){
       console.error('refresh error', p.label, err);
+      state[p.label] = { error: true };
     }
   }
   renderCards();
@@ -751,7 +780,7 @@ document.getElementById('chatInput').addEventListener('keydown', e => { if(e.key
 renderJournal();
 renderLesson();
 refreshAll();
-setInterval(refreshAll, 8000);
+setInterval(refreshAll, 15000);
 </script>
 </body>
 </html>
