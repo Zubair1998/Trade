@@ -427,7 +427,7 @@ function renderCards(){
       return;
     }
     if(d.error){
-      card.innerHTML = `<div class="pair">${p.label}</div><div class="price">—</div><div class="meta">Data temporarily unavailable. Retrying every 15s…<br>${p.note}</div>`;
+      card.innerHTML = `<div class="pair">${p.label}</div><div class="price">—</div><div class="meta">Data unavailable. Retrying every 15s…<br><b style="color:var(--bear)">${d.errorMsg || 'unknown error'}</b><br>${p.note}</div>`;
       wrap.appendChild(card);
       return;
     }
@@ -529,7 +529,7 @@ async function refreshAll(){
       state[p.label] = { price, changePct, bias: computeBias(workingCloses), error: false };
     }catch(err){
       console.error('refresh error', p.label, err);
-      state[p.label] = { error: true };
+      state[p.label] = { error: true, errorMsg: (err && err.message) || String(err) };
     }
   }
   renderCards();
